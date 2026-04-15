@@ -37,12 +37,6 @@ E-Cinema Booking is a comprehensive online platform that allows users to browse 
 - JWT for authentication
 - Stripe/PayPal for payment processing
 
-### DevOps
-- Git for version control
-- Docker for containerization
-- CI/CD pipeline with GitHub Actions
-- Deployed on AWS/Heroku/Vercel
-
 ## 📋 Prerequisites
 
 - Node.js (v14.x or higher)
