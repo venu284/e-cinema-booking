@@ -187,14 +187,3 @@ Built by a team of 5 as a university software-engineering project.
 (interval-overlap conflict detection, timezone handling, and the transactional write path in
 `src/lib/scheduling.mjs` and `pages/api/movies/moviedetails.js`), and led the security-hardening
 pass documented in `SECURITY.md`.
-
-Other subsystems were built collaboratively by the remaining team members.
-
-> The initial commit imports the codebase in bulk, so per-file authorship is not recoverable from
-> git history. This section records it explicitly instead.
-
----
-
-## Status
-
-Learning/portfolio project. Not deployed and not intended for production use.
