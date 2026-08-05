@@ -1,65 +1,38 @@
-import Promotion from '../../../models/Promotion'
 import connectDB from '../../../src/lib/connectDB'
+import { withAuth } from '../../../src/lib/apiAuth'
+import { validatePromotion } from '../../../src/lib/promotions'
 
-export default async function handler (req, res) {
-  switch (req.method) {
-    case 'POST':
-      await searchAllPromotions(req, res)
-      break
+/**
+ * Preview the discount a promotion code would grant for a movie.
+ *
+ * The rate returned here is advisory only — the booking endpoint re-validates the code and
+ * recomputes the price, so a stale or tampered preview cannot affect what is charged.
+ */
+const handler = async (req, res) => {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', ['POST'])
+    return res.status(405).json({ message: 'Method not allowed' })
   }
-}
 
-const searchAllPromotions = async (req, res) => {
   try {
     await connectDB()
 
-    const { code, movieId } = req.body
+    const { code, movieId } = req.body ?? {}
+    const result = await validatePromotion(code, movieId)
 
-    if (!code || !movieId) {
-      return res
-        .status(400)
-        .json({ message: 'Promotion code and movie ID are required.' })
-    }
-
-    const promotion = await Promotion.findOne({
-      code: code.trim().toUpperCase()
-    })
-
-    if (!promotion) {
-      return res.status(404).json({ message: 'Invalid promotion code.' })
-    }
-
-    const now = new Date()
-
-    if (
-      now < promotion.promotionStartDate ||
-      now > promotion.promotionEndDate
-    ) {
-      return res
-        .status(400)
-        .json({ message: 'This promotion is not currently active.' })
-    }
-
-    if (promotion.status !== 'Public') {
-      return res.status(400).json({ message: 'This promotion is not active.' })
-    }
-
-    if (promotion.selectedMovies && promotion.selectedMovies.length > 0) {
-      const isApplicable = promotion.selectedMovies.includes(movieId)
-      if (!isApplicable) {
-        return res.status(400).json({
-          message: 'This promotion is not valid for the selected movie.'
-        })
-      }
+    if (!result.valid) {
+      return res.status(400).json({ message: result.reason })
     }
 
     return res.status(200).json({
       message: 'Promotion applied successfully.',
-      discountRate: promotion.discountRate,
-      promotionName: promotion.name
+      discountRate: result.promotion.discountRate,
+      promotionName: result.promotion.name
     })
   } catch (error) {
-    console.error('Error applying promotion:', error)
-    res.status(500).json({ message: 'Internal server error.' })
+    console.error('Error applying promotion:', error.message)
+    return res.status(500).json({ message: 'Internal server error.' })
   }
 }
+
+export default withAuth(handler)

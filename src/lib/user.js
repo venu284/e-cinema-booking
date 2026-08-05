@@ -1,10 +1,17 @@
-import crypto from 'crypto'
 import User from '../../models/User'
 import connectDB from './connectDB'
+import {
+  createPasswordHash,
+  verifyPassword,
+  validatePasswordStrength
+} from './password'
 
 /**
- * User methods. The example doesn't contain a DB, but for real applications you must use a
- * db here, such as MongoDB, Fauna, SQL, etc.
+ * User lookup and creation.
+ *
+ * Structure originally derived from the Next.js `with-passport` example, whose in-memory
+ * user array has been replaced with MongoDB persistence. Password derivation now lives in
+ * ./password so the same parameters are shared by signup, login, reset and change.
  */
 
 export async function createUser ({
@@ -16,46 +23,49 @@ export async function createUser ({
   promotions
 }) {
   await connectDB()
-  const oldEntry = await User.findOne({ email: username })
+
+  const email = String(username ?? '').trim().toLowerCase()
+  if (!email) throw new Error('Email is required')
+
+  const strengthError = validatePasswordStrength(password)
+  if (strengthError) throw new Error(strengthError)
+
+  const oldEntry = await User.findOne({ email })
   if (oldEntry) {
     throw new Error('User Already Exists, Please Log in.')
   }
-  const salt = crypto.randomBytes(16).toString('hex')
-  const hash = crypto
-    .pbkdf2Sync(password, salt, 1000, 64, 'sha512')
-    .toString('hex')
+
+  const { salt, hash } = createPasswordHash(password)
+
   const user = new User({
-    email: username,
+    email,
     hash,
     salt,
     category: 'user',
-    promotions,
+    // The schema field is `enabledPromotions`; passing `promotions` meant the marketing
+    // opt-in chosen at signup was silently discarded.
+    enabledPromotions: Boolean(promotions),
     firstName,
     lastName,
     phone
   })
+
   await user.save()
-  return { username, createdAt: Date.now() }
+  return { username: email, createdAt: Date.now() }
 }
 
-// Here you should lookup for the user in your DB
+/** Look up a user by email. Returns null when absent or on connection failure. */
 export async function findUser ({ email }) {
-  // This is an in memory store for users, there is no data persistence without a proper DB
   try {
     await connectDB()
-    const data = await User.findOne({ email })
-    return data
-  } catch (e) {
+    return await User.findOne({ email: String(email ?? '').trim().toLowerCase() })
+  } catch {
     return null
   }
 }
 
-// Compare the password of an already fetched user (using `findUser`) and compare the
-// password for a potential match
+/** Compare a candidate password against an already-fetched user document. */
 export function validatePassword (user, inputPassword) {
-  const inputHash = crypto
-    .pbkdf2Sync(inputPassword, user.salt, 1000, 64, 'sha512')
-    .toString('hex')
-  const passwordsMatch = user.hash === inputHash
-  return passwordsMatch
+  if (!user) return false
+  return verifyPassword(inputPassword, user.salt, user.hash)
 }

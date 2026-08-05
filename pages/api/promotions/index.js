@@ -1,161 +1,114 @@
 import connectDB from '../../../src/lib/connectDB.js'
 import Promotion from '../../../models/Promotion.js'
 import User from '../../../models/User.js'
-import { createTransport } from 'nodemailer'
-
-export const sendPromotionEmails = async (users, promotion) => {
-  const transporter = createTransport({
-    host: 'smtp-relay.brevo.com',
-    port: 587,
-    auth: {
-      user: process.env.BREVO_USER,
-      pass: process.env.BREVO_PASSWORD
-    }
-  })
-
-  const movieTitles = promotion.selectedMovies
-    .map(movie => movie.title)
-    .join(', ')
-
-  const mailOptions = user => ({
-    from: 'firozkhanp009@gmail.com',
-    to: user.email,
-    subject: `New Promotion: ${promotion.name}`,
-    html: ` <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f7f7f7; border-radius: 10px;">
-        <div style="text-align: center; padding-bottom: 20px;">
-          <h2 style="color: #333;">Exciting New Promotion!</h2>
-        </div>
-
-        <p style="color: #555; font-size: 16px; line-height: 1.6;">
-          Hello <strong>${user.firstName}</strong>,
-        </p>
-
-        <p style="color: #555; font-size: 16px; line-height: 1.6;">
-          We are excited to announce a new promotion: <strong>${
-            promotion.name
-          }</strong>!
-        </p>
-
-        <p style="color: #555; font-size: 16px; line-height: 1.6;">
-          ${promotion.description}
-        </p>
-
-        <div style="background-color: #fff3cd; padding: 15px; border-left: 6px solid #ffeeba; margin: 20px 0;">
-          <p style="color: #856404; font-size: 16px; line-height: 1.6; margin: 0;">
-            Use the code <strong>"${
-              promotion.code
-            }"</strong> to get a <strong>${
-      promotion.discountRate
-    }% discount</strong> on the following movies:
-          </p>
-          <p style="color: #856404; font-size: 16px; line-height: 1.6; margin: 10px 0 0;">
-            <strong>${movieTitles}</strong>
-          </p>
-        </div>
-
-        <p style="color: #555; font-size: 16px; line-height: 1.6;">
-          Promotion valid from <strong>${new Date(
-            promotion.promotionStartDate
-          ).toLocaleDateString()}</strong> to <strong>${new Date(
-      promotion.promotionEndDate
-    ).toLocaleDateString()}</strong>.
-        </p>
-
-        <p style="color: #555; font-size: 16px; line-height: 1.6;">
-          Don't miss out on this limited-time offer. Enjoy!
-        </p>
-
-        <p style="color: #999; font-size: 14px; line-height: 1.6; margin-top: 20px;">
-          Best regards,<br />
-          <strong>Your Company Team</strong>
-        </p>
-
-        <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;" />
-
-        <p style="color: #999; font-size: 12px; text-align: center;">
-          If you have any questions, feel free to <a href="mailto:support@yourcompany.com" style="color: #0073e6; text-decoration: none;">contact our support team</a>.
-        </p>
-      </div>`
-  })
-
-  for (const user of users) {
-    try {
-      await transporter.sendMail(mailOptions(user))
-    } catch (error) {
-      console.error(`Failed to send email to ${user.email}:`, error)
-    }
-  }
-}
+import { withAuth, withAdmin } from '../../../src/lib/apiAuth'
+import { sendMail, emailLayout } from '../../../src/lib/mailer'
 
 export default async function handler (req, res) {
   switch (req.method) {
     case 'GET':
-      await searchAllPromotions(req, res)
-      break
+      return withAuth(searchAllPromotions)(req, res)
     case 'POST':
-      await sendPromotion(req, res)
-      break
+      return withAdmin(sendPromotion)(req, res)
     default:
-      res.status(405).json({ message: 'Method not allowed' })
+      res.setHeader('Allow', ['GET', 'POST'])
+      return res.status(405).json({ message: 'Method not allowed' })
   }
 }
 
 const searchAllPromotions = async (req, res) => {
   try {
     await connectDB()
-    const details = await Promotion.find({}).sort({ $natural: -1 })
 
-    if (details.length > 0) {
-      return res.status(200).json({ message: 'Promotions Found', details })
-    } else {
-      return res
-        .status(404)
-        .json({ message: 'Promotions not found', details: undefined })
+    // Non-administrators only ever see published promotions.
+    const filter = req.user.category === 'admin' ? {} : { status: 'Public' }
+
+    const details = await Promotion.find(filter).sort({ createdAt: -1 }).lean()
+
+    if (details.length === 0) {
+      return res.status(404).json({ message: 'Promotions not found', details: [] })
     }
+    return res.status(200).json({ message: 'Promotions Found', details })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error listing promotions:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
 
+/**
+ * Dispatch a promotion to every opted-in subscriber.
+ *
+ * `isSent` guards against a double send. It is claimed with a conditional update before
+ * any mail goes out, so two concurrent requests cannot both pass the check and each
+ * deliver the campaign.
+ */
 const sendPromotion = async (req, res) => {
   try {
     await connectDB()
-    const { promotionId } = req.body
 
+    const { promotionId } = req.body ?? {}
     if (!promotionId) {
       return res
         .status(400)
         .json({ success: false, message: 'Promotion ID is required' })
     }
 
-    const promotion = await Promotion.findById(promotionId).populate(
-      'selectedMovies',
-      'title'
-    )
-    if (!promotion) {
-      return res
-        .status(404)
-        .json({ success: false, message: 'Promotion not found' })
-    }
+    const promotion = await Promotion.findOneAndUpdate(
+      { _id: promotionId, isSent: { $ne: true } },
+      { isSent: true },
+      { new: true }
+    ).populate('selectedMovies', 'title')
 
-    if (promotion.isSent) {
-      return res
-        .status(400)
-        .json({ success: false, message: 'Promotion has already been sent' })
+    if (!promotion) {
+      const exists = await Promotion.exists({ _id: promotionId })
+      return res.status(exists ? 400 : 404).json({
+        success: false,
+        message: exists
+          ? 'Promotion has already been sent'
+          : 'Promotion not found'
+      })
     }
 
     const users = await User.find({ enabledPromotions: true })
+      .select('email firstName')
+      .lean()
 
-    await sendPromotionEmails(users, promotion)
+    const movieTitles = (promotion.selectedMovies ?? [])
+      .map(movie => movie.title)
+      .join(', ')
 
-    promotion.isSent = true
-    await promotion.save()
+    let delivered = 0
+    for (const user of users) {
+      const ok = await sendMail({
+        to: user.email,
+        subject: `New Promotion: ${promotion.name}`,
+        html: emailLayout(
+          'Exciting New Promotion!',
+          `<p style="color:#555;font-size:16px;line-height:1.6;">
+             Hello <strong>${user.firstName ?? 'there'}</strong>,
+           </p>
+           <p style="color:#555;font-size:16px;line-height:1.6;">${promotion.description}</p>
+           <div style="background-color:#fff3cd;padding:15px;border-left:6px solid #ffeeba;margin:20px 0;">
+             <p style="color:#856404;font-size:16px;margin:0;">
+               Use code <strong>"${promotion.code}"</strong> for
+               <strong>${promotion.discountRate}% off</strong>${movieTitles ? ` on: <strong>${movieTitles}</strong>` : ''}.
+             </p>
+           </div>
+           <p style="color:#555;font-size:16px;line-height:1.6;">
+             Valid ${new Date(promotion.promotionStartDate).toLocaleDateString()} –
+             ${new Date(promotion.promotionEndDate).toLocaleDateString()}.
+           </p>`
+        )
+      })
+      if (ok) delivered += 1
+    }
 
-    return res
-      .status(200)
-      .json({ success: true, message: 'Promotion sent successfully' })
+    return res.status(200).json({
+      success: true,
+      message: `Promotion sent to ${delivered} of ${users.length} subscriber(s)`
+    })
   } catch (error) {
-    console.error(error)
+    console.error('Error sending promotion:', error.message)
     return res.status(500).json({ success: false, message: 'Server error' })
   }
 }

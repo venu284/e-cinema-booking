@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useMovieBookingContext } from '../../context/MovieBookingContext'
+import { toast } from 'react-toastify'
 
 export const TicketSelection = () => {
   const {
@@ -16,16 +17,11 @@ export const TicketSelection = () => {
 
   const handleConfirmBooking = () => {
     if (totalTickets !== selectedSeats.length) {
-      alert(`Please allocate exactly ${selectedSeats.length} tickets.`)
+      toast.error(`Please allocate exactly ${selectedSeats.length} tickets.`)
       return
     }
 
-    console.log('Confirmed booking:', {
-      adultTickets,
-      childTickets,
-      seniorTickets
-    })
-    alert('Booking confirmed!')
+    toast.success('Tickets allocated!')
   }
 
   const incrementTicket = (setter, value) => {

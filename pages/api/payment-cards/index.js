@@ -1,33 +1,34 @@
 import Card from '../../../models/PaymentCard'
 import connectDB from '../../../src/lib/connectDB'
-import { decrypt } from '../../../src/lib/cryptoUtils'
+import { withAuth } from '../../../src/lib/apiAuth'
+import { serializeCard } from '../../../src/lib/cards'
 
-export default async function handler (req, res) {
-  switch (req.method) {
-    case 'GET':
-      await searchPaymentCard(req, res)
-      break
+/**
+ * List the authenticated user's saved cards, masked.
+ *
+ * The owner is taken from the session; the previous implementation read `userId` from the
+ * query string, so any caller could list any user's cards.
+ */
+const handler = async (req, res) => {
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', ['GET'])
+    return res.status(405).json({ message: 'Method not allowed' })
   }
-}
 
-const searchPaymentCard = async (req, res) => {
   try {
     await connectDB()
-    const userId = req.query.userId
 
-    const paymentCards = await Card.find({ user: userId }).select(
-      '-createdAt -updatedAt -__v'
-    )
+    const paymentCards = await Card.find({ user: req.user._id }).sort({
+      createdAt: -1
+    })
 
-    const decryptedCards = paymentCards.map(card => ({
-      ...card._doc,
-      cardNumber: decrypt(card.cardNumber),
-      cvv: decrypt(card.cvv)
-    }))
-
-    res.status(200).json({ paymentCards: decryptedCards })
+    return res
+      .status(200)
+      .json({ paymentCards: paymentCards.map(serializeCard) })
   } catch (error) {
-    console.error('Error fetching payment cards:', error)
-    res.status(500).json({ message: 'Internal server error.' })
+    console.error('Error fetching payment cards:', error.message)
+    return res.status(500).json({ message: 'Internal server error.' })
   }
 }
+
+export default withAuth(handler)

@@ -1,140 +1,121 @@
 import SeatBooking from '../../../models/SeatBooking'
 import MovieTiming from '../../../models/MovieTiming'
 import connectDB from '../../../src/lib/connectDB'
-import { createTransport } from 'nodemailer'
+import { withAuth, canActOnUser } from '../../../src/lib/apiAuth'
+import { buildShowInterval } from '../../../src/lib/scheduling.mjs'
+import { sendMail, emailLayout } from '../../../src/lib/mailer'
+import { sanitizeRichText } from '../../../src/lib/sanitize'
+
+/** Cancellation closes this many minutes before the show starts. */
+const CANCELLATION_CUTOFF_MINUTES = 60
 
 const handler = async (req, res) => {
-  await connectDB()
-
-  if (req.method === 'GET') {
-    try {
-      const { userId, id } = req.query
-
-      const booking = await SeatBooking.findOne({ _id: id, user: userId })
-        .populate({
-          path: 'movie',
-          select: 'title description image genre duration certificate'
-        })
-        .populate('movieTiming')
-
-      if (!booking) {
-        return res.status(404).json({ message: 'Booking not found.' })
-      }
-
-      res.status(200).json({ booking })
-    } catch (error) {
-      console.error('Error fetching booking:', error)
-      res.status(500).json({ message: 'Internal server error.' })
-    }
-  } else if (req.method === 'DELETE') {
-    try {
-      const { id: bookingId } = req.query
-
-      // Fetch the booking
-      const booking = await SeatBooking.findById(bookingId)
-        .populate('movieTiming')
-        .populate('movie')
-        .populate('user')
-
-      if (!booking) {
-        return res.status(404).json({ message: 'Booking not found' })
-      }
-
-      // Remove booked seats from MovieTiming
-      await MovieTiming.updateOne(
-        { _id: booking.movieTiming._id },
-        {
-          $pull: { seatsBooked: { $in: booking.seatNumbers } }
-        }
-      )
-
-      // Delete the booking
-      await SeatBooking.deleteOne({ _id: booking._id })
-
-      // Send cancellation email
-      const transporter = createTransport({
-        host: 'smtp-relay.brevo.com',
-        port: 587,
-        auth: {
-          user: process.env.BREVO_USER,
-          pass: process.env.BREVO_PASSWORD
-        }
-      })
-
-      const mailOptions = {
-        from: 'firozkhanp009@gmail.com',
-        to: booking.user.email,
-        subject: `Booking Cancellation for ${booking.movie.title}`,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
-            <div style="text-align: center; padding-bottom: 20px;">
-              <h2 style="color: #333; margin-top: 20px;">Booking Cancellation</h2>
-            </div>
-
-            <div style="padding: 10px 0;">
-              <h3 style="color: #555; font-size: 20px; font-weight: bold;">${
-                booking.movie.title
-              }</h3>
-              <p><strong>Description:</strong> ${booking.movie.description}</p>
-              <p><strong>Genre:</strong> ${booking.movie.genre.join(', ')}</p>
-              <p><strong>Duration:</strong> ${
-                booking.movie.duration
-              } minutes</p>
-              <p><strong>Certificate:</strong> ${booking.movie.certificate}</p>
-              <p><strong>Movie Timing:</strong> ${new Date(
-                booking.movieTiming.date
-              ).toLocaleDateString()} at ${booking.movieTiming.time}</p>
-            </div>
-
-            <hr style="border-top: 1px solid #ddd; margin: 20px 0;" />
-
-            <h3 style="color: #0073e6; font-size: 18px;">Canceled Booking Details</h3>
-            <p><strong>Booking ID:</strong> ${booking._id}</p>
-            <p><strong>Booking Date:</strong> ${new Date(
-              booking.bookingDate
-            ).toLocaleString()}</p>
-            <p><strong>Seats:</strong> ${booking.seatNumbers.join(', ')}</p>
-            <p><strong>Tickets:</strong></p>
-            <ul style="margin-left: 20px;">
-              ${
-                booking.adultTickets
-                  ? `<li>Adult: ${booking.adultTickets}</li>`
-                  : ''
-              }
-              ${
-                booking.childTickets
-                  ? `<li>Child: ${booking.childTickets}</li>`
-                  : ''
-              }
-              ${
-                booking.seniorTickets
-                  ? `<li>Senior: ${booking.seniorTickets}</li>`
-                  : ''
-              }
-            </ul>
-
-            <hr style="border-top: 1px solid #ddd; margin: 20px 0;" />
-
-            <p style="color: #555;">We regret to inform you that your booking for the above movie has been canceled. If you have any questions, please contact our support team.</p>
-
-            <p style="text-align: center; color: #888; font-size: 12px;">Thank you for choosing our service!</p>
-          </div>
-        `
-      }
-
-      await transporter.sendMail(mailOptions)
-
-      return res.status(200).json({ message: 'Booking canceled successfully' })
-    } catch (error) {
-      console.error('Error during booking cancellation:', error)
-      return res.status(500).json({
-        message: 'An error occurred while canceling the booking.'
-      })
-    }
-  } else {
-    res.setHeader('Allow', ['GET', 'DELETE'])
-    res.status(405).end(`Method ${req.method} Not Allowed`)
+  switch (req.method) {
+    case 'GET':
+      return getBooking(req, res)
+    case 'DELETE':
+      return cancelBooking(req, res)
+    default:
+      res.setHeader('Allow', ['GET', 'DELETE'])
+      return res.status(405).json({ message: `Method ${req.method} Not Allowed` })
   }
 }
 
-export default handler
+/** Load a booking only if the caller owns it (or is an administrator). */
+const findOwnedBooking = async (req, populate = false) => {
+  const query = SeatBooking.findById(req.query.id)
+  if (populate) {
+    query
+      .populate('movie', 'title description image genre duration certificate')
+      .populate('movieTiming')
+  }
+
+  const booking = await query
+  if (!booking) return null
+  if (!canActOnUser(req.user, booking.user)) return null
+  return booking
+}
+
+const getBooking = async (req, res) => {
+  try {
+    await connectDB()
+
+    const booking = await findOwnedBooking(req, true)
+    if (!booking) {
+      return res.status(404).json({ message: 'Booking not found.' })
+    }
+
+    // BookingConfirmation renders the movie description with dangerouslySetInnerHTML.
+    const payload = booking.toObject()
+    if (payload.movie?.description) {
+      payload.movie.description = sanitizeRichText(payload.movie.description)
+    }
+
+    return res.status(200).json({ booking: payload })
+  } catch (error) {
+    console.error('Error fetching booking:', error.message)
+    return res.status(500).json({ message: 'Internal server error.' })
+  }
+}
+
+const cancelBooking = async (req, res) => {
+  try {
+    await connectDB()
+
+    // Ownership is enforced here; the previous implementation deleted any booking id
+    // supplied by any caller, with no authentication at all.
+    const booking = await findOwnedBooking(req, true)
+    if (!booking) {
+      return res.status(404).json({ message: 'Booking not found' })
+    }
+
+    const timing = booking.movieTiming
+    if (timing?.date && timing?.time) {
+      // The 60-minute cutoff was previously enforced only by hiding the button in the UI.
+      let minutesUntilShow
+      try {
+        const { start } = buildShowInterval(timing.date, timing.time, 1)
+        minutesUntilShow = start.diff(new Date(), 'minutes')
+      } catch {
+        minutesUntilShow = null
+      }
+
+      if (minutesUntilShow !== null && minutesUntilShow < CANCELLATION_CUTOFF_MINUTES) {
+        return res.status(400).json({
+          message: `Bookings cannot be cancelled less than ${CANCELLATION_CUTOFF_MINUTES} minutes before the show.`
+        })
+      }
+    }
+
+    if (timing?._id) {
+      await MovieTiming.updateOne(
+        { _id: timing._id },
+        { $pull: { seatsBooked: { $in: booking.seatNumbers } } }
+      )
+    }
+
+    await SeatBooking.deleteOne({ _id: booking._id })
+
+    await sendMail({
+      to: req.user.email,
+      subject: `Booking Cancellation for ${booking.movie?.title ?? 'your show'}`,
+      html: emailLayout(
+        'Booking Cancellation',
+        `<p style="color:#555;font-size:16px;line-height:1.6;">
+           Your booking has been cancelled and the seats released.
+         </p>
+         <p><strong>Booking ID:</strong> ${booking._id}</p>
+         <p><strong>Seats:</strong> ${booking.seatNumbers.join(', ')}</p>`
+      )
+    })
+
+    return res.status(200).json({ message: 'Booking canceled successfully' })
+  } catch (error) {
+    console.error('Error during booking cancellation:', error.message)
+    return res.status(500).json({
+      message: 'An error occurred while canceling the booking.'
+    })
+  }
+}
+
+export default withAuth(handler)

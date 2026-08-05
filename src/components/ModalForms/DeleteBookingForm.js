@@ -16,10 +16,6 @@ export const DeleteBookingForm = () => {
       if (response.status === 200) {
         toast.success('Booking canceled successfully!')
 
-        console.log(
-          `Mutating SWR cache for key: /api/bookings?userId=${user?._id}`
-        )
-
         await mutate(`/api/bookings?userId=${user?._id}`, true)
         setIsOpen(false)
       } else {

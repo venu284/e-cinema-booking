@@ -15,7 +15,6 @@ export const CardAddForm = () => {
 
   const [cardDetails, setCardDetails] = useState({
     cardNumber: '',
-    cardCVV: 0,
     expiry: ''
   })
 
@@ -39,9 +38,7 @@ export const CardAddForm = () => {
 
     try {
       const { data } = await axios.post(`/api/card/carddetails`, {
-        user: user?._id,
         cardNumber: cardDetails?.cardNumber,
-        cvv: Number(cardDetails?.cardCVV),
         expiry: cardDetails?.expiry,
         cardType: selectedCard?.name,
         street: address?.street,
@@ -59,7 +56,7 @@ export const CardAddForm = () => {
         toast.error(data?.message, { toastId: data?.message })
       }
     } catch (e) {
-      console.log(e)
+      console.error(e)
     }
   }
 
@@ -108,25 +105,6 @@ export const CardAddForm = () => {
               value={cardDetails?.expiry}
               onChange={e => {
                 setCardDetails({ ...cardDetails, expiry: e.target.value })
-              }}
-              autoComplete='off'
-              className='mt-1 focus:ring-orange-500 focus:border-orange-500 block w-full shadow-sm sm:text-sm border-gray-300 rounded-md'
-            />
-          </div>
-          <div className='sm:col-span-1'>
-            <label
-              htmlFor='cvv'
-              className='block text-sm font-medium text-gray-900'
-            >
-              CVV
-            </label>
-            <input
-              type='text'
-              name='cvv'
-              id='cvv'
-              value={cardDetails?.cardCVV}
-              onChange={e => {
-                setCardDetails({ ...cardDetails, cardCVV: e.target.value })
               }}
               autoComplete='off'
               className='mt-1 focus:ring-orange-500 focus:border-orange-500 block w-full shadow-sm sm:text-sm border-gray-300 rounded-md'

@@ -1,51 +1,46 @@
-import Otp from '../../../../models/Otp'
 import User from '../../../../models/User'
 import connectDB from '../../../../src/lib/connectDB'
-import crypto from 'crypto'
+import { withAuth } from '../../../../src/lib/apiAuth'
+import { verifyAndConsumeOtp } from '../../../../src/lib/otp'
 
-var hashPwd = function hashPwd (pwd) {
-  var hmac = crypto.createHmac('sha256', process.env.SALT)
-  return hmac.update(pwd).digest('hex')
-}
-
-export default async function handler (req, res) {
-  await connectDB()
-
+/**
+ * Verify the account belonging to the authenticated session.
+ *
+ * The email is read from the session rather than the body, so a caller cannot verify
+ * somebody else's account by submitting their address.
+ */
+const handler = async (req, res) => {
   if (req.method !== 'POST') {
-    return res
-      .status(405)
-      .json({ success: false, message: 'Method not allowed' })
-  }
-
-  const { email, otp } = req.body
-
-  if (!email || !otp) {
-    return res
-      .status(400)
-      .json({ success: false, message: 'Email and OTP are required' })
+    res.setHeader('Allow', ['POST'])
+    return res.status(405).json({ success: false, message: 'Method not allowed' })
   }
 
   try {
-    const otpRecord = await Otp.findOne({ email }).sort({ _id: -1 }).limit(1)
+    await connectDB()
 
-    if (!otpRecord) {
+    const { email } = req.user
+    const { otp } = req.body ?? {}
+
+    if (!otp) {
+      return res.status(400).json({ success: false, message: 'OTP is required' })
+    }
+
+    const consumed = await verifyAndConsumeOtp(email, otp)
+    if (!consumed) {
       return res
         .status(400)
         .json({ success: false, message: 'Invalid or expired OTP' })
     }
 
-    if (otpRecord.otp == hashPwd(otp)) {
-      console.log('inside')
-      await User.updateOne({ email }, { isVerified: true })
-      await Otp.deleteOne({ _id: otpRecord._id })
+    await User.updateOne({ email }, { isVerified: true })
 
-      return res
-        .status(200)
-        .json({ success: true, message: 'Account verified successfully' })
-    } else {
-      return res.status(400).json({ message: 'Please enter correct OTP' })
-    }
+    return res
+      .status(200)
+      .json({ success: true, message: 'Account verified successfully' })
   } catch (error) {
+    console.error('Error in verify-otp:', error.message)
     return res.status(500).json({ success: false, message: 'Server error' })
   }
 }
+
+export default withAuth(handler)

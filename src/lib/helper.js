@@ -1,5 +1,3 @@
-import moment from 'moment-timezone'
-
 export const getSelected = (options, value) => {
   if (!value) return options[0]
   return options.filter(x => x.name === value).length > 0
@@ -7,26 +5,13 @@ export const getSelected = (options, value) => {
     : options[0]
 }
 
-export const getBookingDatePassed = bookingDateString => {
-  const timeZone = 'America/New_York'
-
-  const bookingDate = moment.tz(bookingDateString, timeZone)
-  const now = moment.tz(timeZone)
-
-  const diffHours = now.diff(bookingDate, 'hours', true)
-
-  console.log(`Current Time: ${now.format()}`)
-  console.log(`Booking Time: ${bookingDate.format()}`)
-  console.log(`Difference in hours: ${diffHours.toFixed(2)} hours`)
-
-  return diffHours <= 3
-}
+// `getBookingDatePassed` was removed: it implemented a 3-hour cancellation rule that was
+// never imported anywhere, and it logged on every call. The real cancellation cutoff is
+// enforced in pages/api/bookings/[id].js.
 
 export const maskCardNumber = cardNumber => {
-  const cardStr = cardNumber.toString()
-  const lastFour = cardStr.slice(-4)
-  const masked = lastFour.padStart(cardStr.length, 'X')
-  return masked
+  const cardStr = String(cardNumber ?? '')
+  return cardStr.slice(-4).padStart(cardStr.length, 'X')
 }
 
 export const certificateOptions = [

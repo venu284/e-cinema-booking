@@ -16,8 +16,6 @@ const Login = () => {
     setLoading(true)
     if (errorMsg) setErrorMsg('')
 
-    console.log(123, e.currentTarget.rememberMe.checked)
-
     const body = {
       username: e.currentTarget.username.value,
       password: e.currentTarget.password.value,

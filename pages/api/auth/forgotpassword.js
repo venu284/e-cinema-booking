@@ -1,162 +1,155 @@
-import otpGenerator from 'otp-generator'
-import crypto from 'crypto'
 import connectDB from '../../../src/lib/connectDB'
-import Otp from '../../../models/Otp'
 import User from '../../../models/User'
-import { createTransport } from 'nodemailer'
+import { issueOtp, verifyOtp, verifyAndConsumeOtp, OTP_TTL_SECONDS } from '../../../src/lib/otp'
+import { createPasswordHash, validatePasswordStrength } from '../../../src/lib/password'
+import { sendMail, emailLayout, otpBlock } from '../../../src/lib/mailer'
 
 export default async function handler (req, res) {
   switch (req.method) {
     case 'GET':
-      await getUserDetails(req, res)
-      break
+      return requestResetCode(req, res)
     case 'POST':
-      await verifyUser(req, res)
-      break
+      return checkResetCode(req, res)
     case 'PUT':
-      await updatePassword(req, res)
-      break
+      return resetPassword(req, res)
     default:
-      res.status(405).json({ message: 'Method not allowed' })
+      res.setHeader('Allow', ['GET', 'POST', 'PUT'])
+      return res.status(405).json({ message: 'Method not allowed' })
   }
 }
 
-var hashPwd = function hashPwd (pwd) {
-  var hmac = crypto.createHmac('sha256', process.env.SALT)
-  return hmac.update(pwd).digest('hex')
+/**
+ * Always responds with the same message whether or not the address is registered, so this
+ * endpoint cannot be used to enumerate which emails have accounts.
+ */
+const GENERIC_RESPONSE = {
+  message: 'If that email is registered, a reset code has been sent to it.'
 }
 
-const updatePassword = async (req, res) => {
+const requestResetCode = async (req, res) => {
   try {
     await connectDB()
-    const { email, password } = req.query
-    const salt = crypto.randomBytes(16).toString('hex')
-    const hash = crypto
-      .pbkdf2Sync(password, salt, 1000, 64, 'sha512')
-      .toString('hex')
 
-    const details = await User.findOneAndUpdate(
+    const email = String(req.query.email || '').trim().toLowerCase()
+    if (!email) {
+      return res.status(400).json({ message: 'Email is required' })
+    }
+
+    const user = await User.findOne({ email })
+    if (!user) {
+      return res.status(200).json(GENERIC_RESPONSE)
+    }
+
+    const code = await issueOtp(email)
+
+    await sendMail({
+      to: email,
+      subject: 'Reset Your Password - Code Inside',
+      html: emailLayout(
+        'Password Reset Request',
+        `<p style="color:#555;font-size:16px;line-height:1.6;">
+           We received a request to reset your account password. Use the code below to continue:
+         </p>
+         ${otpBlock(code)}
+         <p style="color:#555;font-size:16px;line-height:1.6;">
+           This code is valid for ${OTP_TTL_SECONDS / 60} minutes and can be used once.
+           If you did not request a reset, you can safely ignore this email.
+         </p>`
+      )
+    })
+
+    return res.status(200).json(GENERIC_RESPONSE)
+  } catch (error) {
+    console.error('Error issuing reset code:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
+  }
+}
+
+/**
+ * Checks a code without consuming it, so the UI can advance to the "choose a new password"
+ * step. The code is only consumed by the PUT that actually changes the password.
+ */
+const checkResetCode = async (req, res) => {
+  try {
+    await connectDB()
+
+    const email = String(req.body?.email || req.query.email || '').trim().toLowerCase()
+    const otp = req.body?.otp ?? req.query.otp
+
+    if (!email || !otp) {
+      return res.status(400).json({ success: false, message: 'Email and code are required' })
+    }
+
+    const valid = await verifyOtp(email, otp)
+    if (!valid) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired code' })
+    }
+
+    return res.status(200).json({ success: true, message: 'Code verified' })
+  } catch (error) {
+    console.error('Error verifying reset code:', error.message)
+    return res.status(500).json({ success: false, message: 'Internal server error' })
+  }
+}
+
+/**
+ * Reset the password.
+ *
+ * SECURITY: this previously accepted `email` and `password` as query parameters and reset
+ * the account with no proof of ownership whatsoever — knowing an email address was enough
+ * to take over any account, including an administrator's. The reset is now bound to
+ * possession of a valid one-time code, which is consumed atomically with the change, and
+ * credentials are read from the request body rather than the URL so they do not leak into
+ * server logs or browser history.
+ */
+const resetPassword = async (req, res) => {
+  try {
+    await connectDB()
+
+    const email = String(req.body?.email || '').trim().toLowerCase()
+    const { otp, password } = req.body ?? {}
+
+    if (!email || !otp || !password) {
+      return res
+        .status(400)
+        .json({ success: false, message: 'Email, code and new password are required' })
+    }
+
+    const strengthError = validatePasswordStrength(password)
+    if (strengthError) {
+      return res.status(400).json({ success: false, message: strengthError })
+    }
+
+    const consumed = await verifyAndConsumeOtp(email, otp)
+    if (!consumed) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired code' })
+    }
+
+    const { salt, hash } = createPasswordHash(password)
+    const updated = await User.findOneAndUpdate(
       { email },
-      {
-        salt,
-        hash
-      },
+      { salt, hash },
       { new: true }
     )
-    if (details) {
-      return res.status(200).json({ message: 'Password Updated', details })
-    } else {
-      return res.status(400).json({ message: 'Something went wrong' })
+
+    if (!updated) {
+      return res.status(400).json({ success: false, message: 'Unable to reset password' })
     }
+
+    await sendMail({
+      to: email,
+      subject: 'Your password was changed',
+      html: emailLayout(
+        'Password Changed',
+        `<p style="color:#555;font-size:16px;line-height:1.6;">
+           Your account password was just changed. If this was not you, contact support immediately.
+         </p>`
+      )
+    })
+
+    return res.status(200).json({ success: true, message: 'Password updated' })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
-  }
-}
-
-const verifyUser = async (req, res) => {
-  try {
-    await connectDB()
-    const { otp, email } = req.query
-
-    const details = await Otp.findOne({ email }).sort({ _id: -1 }).limit(1)
-
-    if (details) {
-      if (details.otp == hashPwd(otp)) {
-        return res.status(200).json({ message: 'You have entered correct OTP' })
-      } else {
-        return res.status(400).json({ message: 'Please enter correct OTP' })
-      }
-    } else {
-      return res.status(404).json({ message: 'OTP not found' })
-    }
-  } catch (error) {
-    return res.status(500).json({ message: error.message })
-  }
-}
-
-const getUserDetails = async (req, res) => {
-  try {
-    await connectDB()
-    const { email } = req.query
-
-    const details = await User.find({ email })
-
-    if (details.length > 0) {
-      const generatedOTP = otpGenerator.generate(8, {
-        digits: true,
-        lowerCaseAlphabets: false,
-        upperCaseAlphabets: true,
-        specialChars: false
-      })
-
-      let hashedOTP = hashPwd(generatedOTP)
-      const otp = new Otp({ email, otp: hashedOTP })
-      await otp.save()
-
-      console.log(generatedOTP)
-
-      // Configure API key authorization: api-key
-      const transporter = createTransport({
-        host: 'smtp-relay.brevo.com',
-        port: 587,
-        auth: {
-          user: process.env.BREVO_USER,
-          pass: process.env.BREVO_PASSWORD
-        }
-      })
-
-      console.log(transporter)
-
-      const mailOptions = {
-        from: 'firozkhanp009@gmail.com',
-        to: email,
-        subject: 'Reset Your Password - OTP Inside',
-        html: `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f4f4f4; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
-              <div style="text-align: center; padding-bottom: 20px;">
-                <h2 style="color: #333;">Password Reset Request</h2>
-              </div>
-
-              <p style="color: #555; font-size: 16px; line-height: 1.6;">
-                Hi <strong>${email}</strong>,
-              </p>
-
-              <p style="color: #555; font-size: 16px; line-height: 1.6;">
-                We received a request to reset your account password. Use the OTP code below to proceed with resetting your password:
-              </p>
-
-              <div style="text-align: center; margin: 20px 0;">
-                <span style="display: inline-block; padding: 15px 30px; font-size: 24px; font-weight: bold; letter-spacing: 5px; color: #FF6F61; background-color: #ffe6e1; border-radius: 5px;">
-                  ${generatedOTP}
-                </span>
-              </div>
-
-              <p style="color: #555; font-size: 16px; line-height: 1.6;">
-                This OTP is valid for 10 minutes. If you didn’t request a password reset, please ignore this email or contact our support team immediately to secure your account.
-              </p>
-
-              <p style="color: #999; font-size: 14px; line-height: 1.6; margin-top: 20px;">
-                Thank you for using our service!<br />
-                <strong>Your Support Team</strong>
-              </p>
-
-              <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;" />
-        <p style="color: #999; font-size: 12px; text-align: center;">
-        If you need further assistance, visit our <span style="color: #0073e6; text-decoration: none">Support Center</a>.
-      </p>
-            </div>
-          `
-      }
-
-      await transporter.sendMail(mailOptions)
-
-      return res.status(200).json({ message: 'OTP has sent to your email' })
-    } else {
-      return res
-        .status(404)
-        .json({ message: 'Details not found', details: undefined })
-    }
-  } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error resetting password:', error.message)
+    return res.status(500).json({ success: false, message: 'Internal server error' })
   }
 }

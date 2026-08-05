@@ -15,9 +15,6 @@ const App = props => {
     <CKEditor
       editor={ClassicEditor}
       data={content}
-      onReady={editor => {
-        console.log('Editor is ready to use!', editor)
-      }}
       onChange={(event, editor) => {
         const data = editor.getData()
         setContent(data)

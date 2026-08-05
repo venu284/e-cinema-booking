@@ -4,21 +4,39 @@ import Image from 'next/image'
 import { useAllMovieBookingDetails } from '../hooks/useAllMovieBookingDetails'
 import moment from 'moment-timezone'
 import { useModalContext } from '../context/ModalContext'
+import { buildShowInterval } from '../lib/scheduling.mjs'
+
+/**
+ * Render a showtime for display.
+ * Uses 'hh:mm A' — the previous 'HH:mm A' mixed a 24-hour clock with a meridiem token,
+ * printing values like "19:30 PM".
+ */
+const formatShowtime = timing => {
+  if (!timing?.date || !timing?.time) return 'Unknown'
+  try {
+    const { start } = buildShowInterval(timing.date, timing.time, 1)
+    return start.format('MM/DD/YYYY hh:mm A')
+  } catch {
+    return 'Unknown'
+  }
+}
 
 export const Bookings = () => {
   const { setIsOpen, setForm, setDeleteId } = useModalContext()
   const user = useUser()
-  const { bookings, loading } = useAllMovieBookingDetails(user?._id)
+  const { bookings, isLoading: loading } = useAllMovieBookingDetails(user?._id)
 
+  // The cutoff is also enforced server-side; this only controls whether the button shows.
   const isCancelable = timing => {
-    const showDateTime = moment.tz(
-      `${timing?.date} ${timing?.time}`,
-      'YYYY-MM-DD HH:mm',
-      'America/New_York'
-    )
-    const currentDateTime = moment.tz('America/New_York')
-    const diffMinutes = showDateTime.diff(currentDateTime, 'minutes')
-    return diffMinutes > 60 // Allow cancellation only if more than 60 minutes remain
+    if (!timing?.date || !timing?.time) return false
+    try {
+      // buildShowInterval reduces the stored ISO date to a calendar day first. Passing the
+      // raw ISO string straight into a 'YYYY-MM-DD HH:mm' parse produced invalid dates.
+      const { start } = buildShowInterval(timing.date, timing.time, 1)
+      return start.diff(moment.tz('America/New_York'), 'minutes') > 60
+    } catch {
+      return false
+    }
   }
 
   if (loading) {
@@ -64,16 +82,8 @@ export const Bookings = () => {
                 <p className='text-sm text-gray-700'>
                   Duration: {booking?.movie?.duration} mins
                 </p>
-                {console.log(booking)}
                 <p className='text-sm text-gray-700'>
-                  Timing:{' '}
-                  {moment
-                    .tz(
-                      `${booking?.movieTiming?.date} ${booking?.movieTiming?.time}`,
-                      'YYYY-MM-DD HH:mm',
-                      'America/New_York'
-                    )
-                    .format('MM/DD/YYYY HH:mm A')}
+                  Timing: {formatShowtime(booking?.movieTiming)}
                 </p>
                 <p className='text-sm text-gray-700'>
                   Tickets: {booking?.adultTickets} Adult,{' '}
@@ -115,7 +125,7 @@ export const Bookings = () => {
                   Booking Date:{' '}
                   {moment
                     .tz(booking?.bookingDate, 'America/New_York')
-                    .format('MM/DD/YYYY HH:mm A')}
+                    .format('MM/DD/YYYY hh:mm A')}
                 </p>
 
                 {isCancelable(booking?.movieTiming) ? (

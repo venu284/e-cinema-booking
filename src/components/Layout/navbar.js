@@ -46,8 +46,10 @@ export const Navbar = () => {
       if (typeof window !== 'undefined') {
         localStorage.removeItem('movieBookingState')
       }
-    } catch {
-      console.log(error)
+    } catch (error) {
+      // The catch had no binding, so referencing `error` here threw a ReferenceError of
+      // its own and masked whatever actually failed.
+      console.error('Failed to clear booking state:', error)
     } finally {
       router.push('/api/auth/logout')
     }
@@ -95,20 +97,20 @@ export const Navbar = () => {
 
                 <div className='hidden md:ml-6 md:flex md:space-x-8'>
                   {/* Current: "border-orange-500 text-gray-700", Default: "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-900" */}
-                  {navigation.map((option, index) => (
-                    <button
-                      key={index}
+                  {/* Previously a <button> carrying `href` and `legacyBehavior` — both are
+                      Link props, not valid DOM attributes — wrapped around a <Link>. */}
+                  {navigation.map(option => (
+                    <Link
+                      key={option.href}
                       href={option.href}
-                      legacyBehavior
                       className={`${
-                        router.asPath == option.href &&
-                        'border-orange-500 text-gray-700'
+                        router.asPath === option.href
+                          ? 'border-orange-500 text-gray-700'
+                          : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-900'
                       } inline-flex items-center border-b-2 px-1 pt-1 text-sm font-medium cursor-pointer`}
                     >
-                      <Link key={option.name} href={option.href}>
-                        {option.name}
-                      </Link>
-                    </button>
+                      {option.name}
+                    </Link>
                   ))}
                 </div>
               </div>
@@ -205,9 +207,9 @@ export const Navbar = () => {
           <Disclosure.Panel className='md:hidden'>
             <div className='space-y-1 pb-3 pt-2'>
               {/* Current: "bg-orange-50 border-orange-500 text-orange-700", Default: "border-transparent text-gray-500 hover:bg-gray-50 hover:border-gray-300 hover:text-gray-900" */}
-              {navigation.map((option, index) => (
+              {navigation.map(option => (
                 <Disclosure.Button
-                  key={index}
+                  key={option.href}
                   href={option.href}
                   as='a'
                   className={`${

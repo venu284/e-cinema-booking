@@ -1,47 +1,71 @@
-import crypto from 'crypto'
 import connectDB from '../../../src/lib/connectDB'
 import User from '../../../models/User'
+import { withAuth } from '../../../src/lib/apiAuth'
+import {
+  createPasswordHash,
+  verifyPassword,
+  validatePasswordStrength
+} from '../../../src/lib/password'
+import { sendMail, emailLayout } from '../../../src/lib/mailer'
 
-export default async function handler (req, res) {
-  switch (req.method) {
-    case 'POST':
-      await changePassword(req, res)
-      break
-    default:
-      res.status(405).json({ message: 'Method not allowed' })
-  }
-}
-
-const hashPassword = (password, salt) => {
-  return crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex')
-}
-
+/**
+ * Change the authenticated user's password.
+ *
+ * The account is identified by the session, not by an email in the request body — the
+ * previous implementation would change any account whose address the caller supplied.
+ */
 const changePassword = async (req, res) => {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', ['POST'])
+    return res.status(405).json({ message: 'Method not allowed' })
+  }
+
   try {
     await connectDB()
 
-    const { email, currentPassword, newPassword } = req.body
+    const { currentPassword, newPassword } = req.body ?? {}
 
-    const user = await User.findOne({ email })
+    if (!currentPassword || !newPassword) {
+      return res
+        .status(400)
+        .json({ message: 'Current and new password are required' })
+    }
+
+    const strengthError = validatePasswordStrength(newPassword)
+    if (strengthError) {
+      return res.status(400).json({ message: strengthError })
+    }
+
+    const user = await User.findById(req.user._id)
     if (!user) {
       return res.status(404).json({ message: 'User not found' })
     }
 
-    const currentHash = hashPassword(currentPassword, user.salt)
-    if (currentHash !== user.hash) {
+    if (!verifyPassword(currentPassword, user.salt, user.hash)) {
       return res.status(400).json({ message: 'Current password is incorrect' })
     }
 
-    const newSalt = crypto.randomBytes(16).toString('hex')
-    const newHash = hashPassword(newPassword, newSalt)
-
-    user.salt = newSalt
-    user.hash = newHash
+    const { salt, hash } = createPasswordHash(newPassword)
+    user.salt = salt
+    user.hash = hash
     await user.save()
+
+    await sendMail({
+      to: user.email,
+      subject: 'Your password was changed',
+      html: emailLayout(
+        'Password Changed',
+        `<p style="color:#555;font-size:16px;line-height:1.6;">
+           Your account password was just changed. If this was not you, contact support immediately.
+         </p>`
+      )
+    })
 
     return res.status(200).json({ message: 'Password changed successfully' })
   } catch (error) {
-    console.error('Error changing password:', error)
-    res.status(500).json({ message: 'Internal server error' })
+    console.error('Error changing password:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
+
+export default withAuth(changePassword)

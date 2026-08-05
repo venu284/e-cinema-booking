@@ -9,10 +9,18 @@ import Loader from '../Reusables/Loader'
 
 const Summary = () => {
   const router = useRouter()
-  const {
-    loading: movieLoading,
-    movieDetails: { ticketPrices }
-  } = useSingleMovieDetails(router?.query?.id)
+  // SWR returns `data` as undefined on the first render, so destructuring `ticketPrices`
+  // out of it directly threw "Cannot read properties of undefined" before any loading
+  // state could render. The hook exposes `isLoading`, not `loading`.
+  // Named movieRecord to avoid colliding with `movieDetails` from the booking context.
+  const { isLoading: movieLoading, movieDetails: movieRecord } =
+    useSingleMovieDetails(router?.query?.id)
+
+  const ticketPrices = movieRecord?.ticketPrices ?? {
+    adult: 0,
+    child: 0,
+    senior: 0
+  }
 
   const [loading, setLoading] = useState({ type: '', status: false })
   const {
@@ -40,9 +48,9 @@ const Summary = () => {
   const totalTickets = adultTickets + childTickets + seniorTickets
 
   const totalPriceBeforeDiscount =
-    adultTickets * ticketPrices.adult +
-    childTickets * ticketPrices.child +
-    seniorTickets * ticketPrices.senior
+    adultTickets * Number(ticketPrices.adult ?? 0) +
+    childTickets * Number(ticketPrices.child ?? 0) +
+    seniorTickets * Number(ticketPrices.senior ?? 0)
 
   const discountAmount = (totalPriceBeforeDiscount * discountRate) / 100
   const calculatedTotalPrice = totalPriceBeforeDiscount - discountAmount

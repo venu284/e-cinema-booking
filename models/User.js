@@ -64,6 +64,7 @@ const userSchema = new mongoose.Schema(
   { timestamps: true }
 )
 
-userSchema.index({ email: 1 }, { unique: true })
+// The unique constraint is declared on the `email` path above. Declaring it again here
+// produced a "Duplicate schema index" warning on every boot.
 
 export default mongoose.models.users || mongoose.model('users', userSchema)
