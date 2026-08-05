@@ -133,21 +133,32 @@ const createSeatBooking = async (req, res) => {
     // ---- atomically claim the seats --------------------------------------
     const dateObject = new Date(date)
 
-    // Upsert the showing, then claim seats with a single conditional update. The previous
-    // implementation read seatsBooked, compared in application code, and wrote afterwards
-    // — two concurrent requests could both pass that check and sell the same seat twice.
-    await MovieTiming.updateOne(
-      { movie: movieId, date: dateObject, time },
-      { $setOnInsert: { movie: movieId, date: dateObject, time, seatsBooked: [] } },
-      { upsert: true }
-    )
+    // A booking may only target a showtime an administrator actually scheduled. The
+    // previous implementation created the timing on demand, which both invented showings
+    // that were never on the schedule and produced records with no showroom (a required
+    // field). Upserting here would also have raced: without a unique index two concurrent
+    // first-bookings could each insert their own timing document and each claim the same
+    // seat on it.
+    const scheduled = await MovieTiming.findOne({
+      movie: movieId,
+      date: dateObject,
+      time
+    }).lean()
 
+    if (!scheduled) {
+      return res
+        .status(404)
+        .json({ message: 'That showtime is not available.' })
+    }
+
+    // Claim seats with a single conditional update. The guard and the write are evaluated
+    // atomically by MongoDB on one document, so of two racing requests for the same seat
+    // exactly one succeeds.
     claimedTiming = await MovieTiming.findOneAndUpdate(
       {
         movie: movieId,
         date: dateObject,
         time,
-        // The guard and the write are evaluated atomically by the server on one document.
         seatsBooked: { $nin: normalizedSeatNumbers }
       },
       { $addToSet: { seatsBooked: { $each: normalizedSeatNumbers } } },

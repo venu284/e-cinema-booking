@@ -106,7 +106,7 @@ must never occupy overlapping time in the same room — and a showing's length i
 document and all its timings commit together, and a conflict detected on the sixth of seven
 showtimes rolls the movie back too, leaving no partial state.
 
-The logic is covered by 25 unit tests (`npm test`), including DST transitions, midnight-crossing
+The logic is covered by unit tests (`npm test`), including DST transitions, midnight-crossing
 showings, boundary precision and intra-request conflicts.
 
 ---
@@ -152,10 +152,15 @@ Current posture:
 npm test
 ```
 
-25 tests covering `src/lib/scheduling.mjs`: interval construction, timezone and DST behavior,
-overlap boundary conditions, and conflict detection across persisted and in-request showtimes.
+32 tests, run with the built-in `node:test` runner:
 
-Other subsystems are not yet covered.
+- **`test/scheduling.test.mjs`** (25) — interval construction, timezone and DST behavior, overlap
+  boundary conditions, and conflict detection across persisted and in-request showtimes.
+- **`test/sanitizeUser.test.mjs`** (7) — credential stripping, including an assertion that no
+  password hash or salt survives into serialized output.
+
+Other subsystems are not yet covered. The authorization guards are verified by inspection and a
+production build, not by integration tests.
 
 ---
 

@@ -30,6 +30,8 @@ real payment card data.
 | 12 | Booking cancellation had no ownership check | Medium | Fixed |
 | 13 | User-enumeration via password-reset response | Low | Fixed |
 | 14 | One-time codes logged in plaintext | Low | Fixed |
+| 15 | `GET /api/user` leaked hash and salt on every page | High | Fixed |
+| 16 | Booking auto-created unscheduled showtimes, re-opening the seat race | High | Fixed |
 
 Correctness defects found in the same pass are listed under [Correctness fixes](#correctness-fixes).
 
@@ -114,6 +116,11 @@ visitor could view source on a movie page and take the PBKDF2 hash and salt for 
 listing and lookup queries additionally use `.select('-hash -salt')`, so credential material never
 enters application memory on those paths.
 
+The same leak existed on a second, higher-traffic path that the first pass missed: `GET /api/user`
+returned the raw document, and `useUser()` calls it from `_app.js` on **every page**. It is now
+sanitized too. `sanitizeUser` lives in `src/lib/sanitizeUser.mjs` and is covered by 7 unit tests,
+including an assertion that no credential material survives into the serialized output.
+
 ---
 
 ## 6. Stored XSS via admin rich text — High
@@ -153,6 +160,15 @@ MongoDB evaluates the filter and applies the update atomically on one document, 
 two racing requests succeeds; the loser receives 409 naming the taken seats. If the booking write
 subsequently fails, a compensating update releases the claimed seats rather than stranding them.
 
+Two further gaps in the same path were closed. The booking handler used to **create the showtime on
+demand** if it did not exist, which invented showings that were never scheduled and produced
+`movietimings` records with no `showroom` — a field the schema marks required. Worse, that upsert
+reintroduced the race at a different level: without a uniqueness constraint, two concurrent
+first-bookings could each insert their own timing document and each atomically claim the same seat
+on a different record. Bookings now require an existing scheduled showtime (404 otherwise), and
+`movietimings` carries a unique index on `(movie, date, time)` so duplicate showtime documents
+cannot exist at all.
+
 ---
 
 ## 8. Order totals were supplied by the client — High
@@ -188,6 +204,12 @@ between records without the key.
 as `iv:tag:ciphertext`. GCM's authentication tag means tampered ciphertext is rejected rather than
 silently decrypting to garbage. The key is validated to be exactly 32 bytes at use, failing fast
 instead of throwing an opaque error later.
+
+Randomizing the IV had a consequence worth noting: duplicate detection can no longer key on the
+ciphertext, because the same card now encrypts differently every time and a unique index over it
+would never collide. Cards therefore also store a deterministic HMAC-SHA256 `fingerprint` of the
+digits, and uniqueness is enforced on `(user, fingerprint)`. The fingerprint is keyed on a server
+secret, so it identifies a repeated card without being reversible by anyone who obtains the database.
 
 ---
 
@@ -283,16 +305,22 @@ Found during the same pass. These are not security issues but several were user-
 ## Verification
 
 ```bash
-npm test        # 25 tests, scheduling subsystem
-npm run build   # production build
+npm test        # 32 tests: 25 scheduling, 7 credential sanitization
+npm run build   # production build — exits 0
 ```
 
-The two reproduced defects (the first-render `TypeError` and the hash/salt serialization) were each
-confirmed with a standalone snippet before and after the fix.
+The two reproduced defects were each confirmed with a standalone snippet before and after the fix:
+the first-render `TypeError` (crashed, now returns a loading state) and the hash/salt serialization
+(leaked both fields, now stripped — with the assertion promoted into the test suite).
 
 ## Known limitations
 
-- Test coverage is limited to the scheduling subsystem; the API layer has no automated tests.
+- Test coverage is limited to the scheduling subsystem and credential sanitization; the API layer
+  has no automated tests, so the authorization guards are verified by inspection rather than by
+  integration tests.
+- The fixes were verified by unit test, static inspection and a successful production build. They
+  were **not** exercised against a running MongoDB replica set, so the transactional and atomic-claim
+  paths have not been observed end to end.
 - There is no rate limiting on authentication or one-time-code endpoints.
 - There is no CSRF token; the session cookie relies on `sameSite: 'lax'`.
 - Payment is simulated. No gateway, no tokenization, no real authorization.

@@ -28,6 +28,12 @@ const paymentCardSchema = new mongoose.Schema(
       required: true,
       match: [/^[0-9]{4}$/, 'lastFour must be exactly 4 digits']
     },
+    // Deterministic HMAC of the card digits. Encryption uses a random IV per record, so
+    // the ciphertext differs every time and cannot be used to detect duplicates.
+    fingerprint: {
+      type: String,
+      required: true
+    },
     expiry: {
       type: String,
       required: true
@@ -56,9 +62,10 @@ const paymentCardSchema = new mongoose.Schema(
   { timestamps: true }
 )
 
-// One saved card record per user per card number. The previous global unique index on
-// cardNumber meant a card could never be saved by two different people.
-paymentCardSchema.index({ user: 1, cardNumber: 1 }, { unique: true })
+// One saved record per user per physical card, keyed on the deterministic fingerprint.
+// The previous global unique index on cardNumber meant a card could never be saved by two
+// different people; indexing the ciphertext instead would never collide at all.
+paymentCardSchema.index({ user: 1, fingerprint: 1 }, { unique: true })
 
 const Card = mongoose.models.cards || mongoose.model('cards', paymentCardSchema)
 

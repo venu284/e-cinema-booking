@@ -1,4 +1,19 @@
+import crypto from 'crypto'
 import { encrypt } from './cryptoUtils'
+
+/**
+ * Deterministic fingerprint of a card number, used for duplicate detection.
+ *
+ * The stored ciphertext cannot serve this purpose: encryption uses a fresh random IV per
+ * record, so the same card encrypts differently every time and a unique index over the
+ * ciphertext would never collide. An HMAC keyed on a server secret is stable for a given
+ * card while remaining useless to anyone without the key.
+ */
+function fingerprint (digits) {
+  const secret = process.env.SALT
+  if (!secret) throw new Error('SALT environment variable is not configured')
+  return crypto.createHmac('sha256', secret).update(digits).digest('hex')
+}
 
 /** A user may save at most this many cards. Previously enforced only in the UI. */
 export const MAX_CARDS_PER_USER = 3
@@ -55,6 +70,7 @@ export function prepareCardForStorage ({ cardNumber, expiry }) {
   return {
     value: {
       cardNumber: encrypt(digits),
+      fingerprint: fingerprint(digits),
       lastFour: digits.slice(-4)
     }
   }

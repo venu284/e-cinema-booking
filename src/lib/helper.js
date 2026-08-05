@@ -9,10 +9,8 @@ export const getSelected = (options, value) => {
 // never imported anywhere, and it logged on every call. The real cancellation cutoff is
 // enforced in pages/api/bookings/[id].js.
 
-export const maskCardNumber = cardNumber => {
-  const cardStr = String(cardNumber ?? '')
-  return cardStr.slice(-4).padStart(cardStr.length, 'X')
-}
+// `maskCardNumber` was removed along with its only caller: the API no longer returns
+// plaintext card numbers, so masking now happens server-side in src/lib/cards.js.
 
 export const certificateOptions = [
   { id: 1, name: 'G' },

@@ -79,6 +79,7 @@ const createCardDetails = async (req, res) => {
     const card = new Card({
       user: req.user._id, // never trust a user id from the request body
       cardNumber: value.cardNumber,
+      fingerprint: value.fingerprint,
       lastFour: value.lastFour,
       expiry,
       cardType,
@@ -123,6 +124,7 @@ const updateCardDetail = async (req, res) => {
       if (error) return res.status(400).json({ message: error })
 
       card.cardNumber = value.cardNumber
+      card.fingerprint = value.fingerprint
       card.lastFour = value.lastFour
     }
 

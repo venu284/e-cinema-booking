@@ -10,19 +10,8 @@ import connectDB from './connectDB'
  * identity — route handlers must never trust a user id supplied in the query string or body.
  */
 
-/** Fields that must never leave the server. */
-const SENSITIVE_FIELDS = ['hash', 'salt', '__v']
-
-/**
- * Strip credential material from a user document before it is sent to a client or
- * embedded in page props by getServerSideProps.
- */
-export function sanitizeUser (user) {
-  if (!user) return null
-  const plain = typeof user.toObject === 'function' ? user.toObject() : { ...user }
-  for (const field of SENSITIVE_FIELDS) delete plain[field]
-  return JSON.parse(JSON.stringify(plain))
-}
+// Re-exported from a .mjs module so the credential-stripping logic is unit testable.
+export { sanitizeUser } from './sanitizeUser.mjs'
 
 /**
  * Resolve the authenticated user from the sealed session cookie.
