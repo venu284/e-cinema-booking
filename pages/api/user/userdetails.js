@@ -1,138 +1,136 @@
 import User from '../../../models/User.js'
+import SeatBooking from '../../../models/SeatBooking.js'
+import Card from '../../../models/PaymentCard.js'
+import Review from '../../../models/Review.js'
 import connectDB from '../../../src/lib/connectDB.js'
-import { createTransport } from 'nodemailer'
+import { withAuth, withAdmin, canActOnUser, sanitizeUser } from '../../../src/lib/apiAuth'
+import { stripHtml } from '../../../src/lib/sanitize'
+import { sendMail, emailLayout } from '../../../src/lib/mailer'
 
 export default async function handler (req, res) {
   switch (req.method) {
     case 'GET':
-      await searchUsers(req, res)
-      break
+      return withAdmin(searchUsers)(req, res)
     case 'PUT':
-      await updateUserDetails(req, res)
-      break
+      return withAuth(updateUserDetails)(req, res)
     case 'DELETE':
-      await deleteUserDetails(req, res)
-      break
+      return withAdmin(deleteUserDetails)(req, res)
+    default:
+      res.setHeader('Allow', ['GET', 'PUT', 'DELETE'])
+      return res.status(405).json({ message: 'Method not allowed' })
   }
 }
 
 const searchUsers = async (req, res) => {
   try {
     await connectDB()
-    const details = await User.find({}).sort({ $natural: -1 })
 
-    if (details.length > 0) {
-      return res.status(200).json({ message: 'Users Found', details })
-    } else {
-      return res
-        .status(404)
-        .json({ message: 'No Users found', details: undefined })
+    // Projection strips hash/salt at the query level so credential material never even
+    // enters application memory. This listing previously returned both for every user.
+    const details = await User.find({})
+      .select('-hash -salt')
+      .sort({ createdAt: -1 })
+      .lean()
+
+    if (details.length === 0) {
+      return res.status(404).json({ message: 'No Users found', details: [] })
     }
+
+    return res.status(200).json({ message: 'Users Found', details })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error listing users:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
 
+/**
+ * Update a profile.
+ *
+ * SECURITY: `category` and `status` are privilege fields. The previous implementation
+ * copied them straight from the request body with no authentication, so any caller could
+ * promote themselves to administrator. They are now applied only for an administrator
+ * acting on someone else, and every other field goes through an explicit allow-list.
+ */
 const updateUserDetails = async (req, res) => {
   try {
     await connectDB()
 
-    const { userId } = req.query
+    const targetUserId = req.query.userId || String(req.user._id)
 
-    console.log(userId)
-    if (!userId) {
-      return res.status(400).json({ message: 'Invalid Credentials' })
+    if (!canActOnUser(req.user, targetUserId)) {
+      return res
+        .status(403)
+        .json({ message: 'You may only update your own profile' })
     }
 
-    // Validate incoming data (Optional)
-    const { profile, address } = req.body
+    const { profile = {}, address = {} } = req.body ?? {}
 
-    // Update the user with the new profile and address data
-    const updatedUser = await User.findOneAndUpdate(
-      { _id: userId },
-      {
-        $set: {
-          firstName: profile.firstName,
-          lastName: profile.lastName,
-          image: profile.image,
-          phone: profile.phone,
-          enabledPromotions: profile.enabledPromotions,
-          status: profile.status,
-          category: profile.category,
-          'address.street': address.street,
-          'address.city': address.city,
-          'address.zipCode': address.zipcode,
-          'address.state': address.state
+    const update = {}
+
+    // --- fields any user may change about themselves ---
+    if (profile.firstName !== undefined) update.firstName = stripHtml(profile.firstName)
+    if (profile.lastName !== undefined) update.lastName = stripHtml(profile.lastName)
+    if (profile.phone !== undefined) update.phone = stripHtml(profile.phone)
+    if (profile.image !== undefined) update.image = stripHtml(profile.image)
+    if (profile.enabledPromotions !== undefined) {
+      update.enabledPromotions = Boolean(profile.enabledPromotions)
+    }
+
+    if (address.street !== undefined) update['address.street'] = stripHtml(address.street)
+    if (address.city !== undefined) update['address.city'] = stripHtml(address.city)
+    if (address.state !== undefined) update['address.state'] = stripHtml(address.state)
+    if (address.zipcode !== undefined) update['address.zipCode'] = Number(address.zipcode)
+    if (address.zipCode !== undefined) update['address.zipCode'] = Number(address.zipCode)
+
+    // --- privilege fields: administrators only ---
+    const isAdmin = req.user.category === 'admin'
+    if (isAdmin) {
+      if (profile.category !== undefined) {
+        if (!['user', 'admin'].includes(profile.category)) {
+          return res.status(400).json({ message: 'Invalid role' })
         }
-      },
-      { new: true } // Return the updated document
-    )
+        // Refuse self-demotion, which can strip the last administrator.
+        if (String(req.user._id) === String(targetUserId) && profile.category !== 'admin') {
+          return res
+            .status(400)
+            .json({ message: 'You cannot change your own role' })
+        }
+        update.category = profile.category
+      }
+      if (profile.status !== undefined) update.status = Boolean(profile.status)
+    } else if (profile.category !== undefined || profile.status !== undefined) {
+      return res
+        .status(403)
+        .json({ message: 'Only an administrator may change role or account status' })
+    }
+
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: targetUserId },
+      { $set: update },
+      { new: true, runValidators: true }
+    ).select('-hash -salt')
 
     if (!updatedUser) {
       return res.status(404).json({ message: 'User not found' })
     }
 
-    // Configure Nodemailer transporter
-    const transporter = createTransport({
-      host: 'smtp-relay.brevo.com',
-      port: 587,
-      secure: false, // Make sure this matches your SMTP settings
-      auth: {
-        user: process.env.BREVO_USER,
-        pass: process.env.BREVO_PASSWORD
-      }
+    await sendMail({
+      to: updatedUser.email,
+      subject: 'Your Profile Has Been Updated',
+      html: emailLayout(
+        'Profile Updated Successfully',
+        `<p style="color:#555;font-size:16px;line-height:1.6;">
+           Your profile information was updated. If this was not you, contact support immediately.
+         </p>`
+      )
     })
 
-    // Email options
-    const mailOptions = {
-      from: 'firozkhanp009@gmail.com',
-      to: updatedUser.email,
-      subject: 'Your Profile Has Been Updated Successfully!',
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f9f9f9; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
-          <div style="text-align: center; padding-bottom: 20px;">
-            <img src="https://cdn-icons-png.flaticon.com/512/847/847969.png" alt="Profile Update Icon" style="width: 80px; margin-bottom: 10px;" />
-            <h2 style="color: #333;">Profile Updated Successfully</h2>
-          </div>
-          <p style="color: #555; font-size: 16px; line-height: 1.6;">
-            Hi <strong>${updatedUser.email}</strong>,
-          </p>
-          <p style="color: #555; font-size: 16px; line-height: 1.6;">
-            We just wanted to let you know that your profile information has been successfully updated.
-          </p>
-          <div style="margin: 20px 0; background-color: #e7f4ff; padding: 15px; border-radius: 5px;">
-            <p style="font-size: 16px; color: #0073e6; text-align: center; margin: 0;">
-              🎉 Your profile is now up-to-date!
-            </p>
-          </div>
-          <p style="color: #555; font-size: 16px; line-height: 1.6;">
-            <strong>Updated on:</strong> ${new Date(
-              updatedUser.updatedAt
-            ).toLocaleDateString('en-US', {
-              month: 'long',
-              day: 'numeric',
-              year: 'numeric'
-            })} at ${new Date().toLocaleTimeString('en-US', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true
-      })}
-          </p>
-          <p style="color: #555; font-size: 16px; line-height: 1.6;">
-            If you didn’t update your profile, please <a href="#" style="color: #0073e6; text-decoration: none;">contact us immediately</a>.
-          </p>
-        </div>
-      `
-    }
-
-    // Send the email
-    await transporter.sendMail(mailOptions)
-
-    // Respond with success message
-    res.status(200).json({ message: 'Details Updated', user: updatedUser })
+    return res
+      .status(200)
+      .json({ message: 'Details Updated', user: sanitizeUser(updatedUser) })
   } catch (error) {
-    console.error('Error updating user:', error)
-    res.status(500).json({ message: 'Internal Server Error' })
+    console.error('Error updating user:', error.message)
+    return res.status(500).json({ message: 'Internal Server Error' })
   }
 }
 
@@ -141,17 +139,31 @@ const deleteUserDetails = async (req, res) => {
     await connectDB()
 
     const { userId } = req.query
-
-    const userdetails = await User.findOneAndDelete({
-      _id: userId
-    })
-
-    if (userdetails) {
-      return res.status(200).json({ message: 'User Deleted' })
-    } else {
-      return res.status(200).json({ message: 'User not available' })
+    if (!userId) {
+      return res.status(400).json({ message: 'userId is required' })
     }
+
+    if (String(req.user._id) === String(userId)) {
+      return res
+        .status(400)
+        .json({ message: 'You cannot delete your own account' })
+    }
+
+    const user = await User.findOneAndDelete({ _id: userId })
+    if (!user) {
+      return res.status(404).json({ message: 'User not available' })
+    }
+
+    // Cascade so no orphaned records reference a deleted user.
+    await Promise.all([
+      Card.deleteMany({ user: userId }),
+      Review.deleteMany({ user: userId }),
+      SeatBooking.deleteMany({ user: userId })
+    ])
+
+    return res.status(200).json({ message: 'User Deleted' })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error deleting user:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }

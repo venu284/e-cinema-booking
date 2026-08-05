@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react'
 import axios from 'axios'
 import { getLoginSession } from '../../src/lib/auth'
 import { findUser } from '../../src/lib/user'
+import { sanitizeUser } from '../../src/lib/apiAuth'
 import { useRouter } from 'next/router'
 
 const VerifyAccount = ({ user }) => {
@@ -26,9 +27,7 @@ const VerifyAccount = ({ user }) => {
     if (!email) return
     const sendOTP = async () => {
       try {
-        const response = await axios.post('/api/auth/verify/send-otp', {
-          email
-        })
+        const response = await axios.post('/api/auth/verify/send-otp')
         if (response.data.success) {
           setMessage({
             type: 'success',
@@ -57,10 +56,7 @@ const VerifyAccount = ({ user }) => {
     setMessage(null)
 
     try {
-      const response = await axios.post('/api/auth/verify/verify-otp', {
-        email,
-        otp
-      })
+      const response = await axios.post('/api/auth/verify/verify-otp', { otp })
 
       if (response.data.success) {
         setMessage({
@@ -86,9 +82,9 @@ const VerifyAccount = ({ user }) => {
     setMessage(null)
 
     try {
-      const response = await axios.post('/api/send-otp', {
-        email
-      })
+      // The route lives at /api/auth/verify/send-otp; posting to /api/send-otp 404'd, so
+      // "Resend OTP" never worked. The address comes from the session server-side.
+      const response = await axios.post('/api/auth/verify/send-otp')
 
       if (response.data.success) {
         setMessage({
@@ -203,7 +199,9 @@ export const getServerSideProps = async ({ req, res, query }) => {
 
   return {
     props: {
-      user: JSON.parse(JSON.stringify(user))
+      // sanitizeUser strips hash/salt. Serializing the raw document embedded the PBKDF2
+      // hash and its salt into __NEXT_DATA__, readable in the page source by any visitor.
+      user: sanitizeUser(user)
     }
   }
 }

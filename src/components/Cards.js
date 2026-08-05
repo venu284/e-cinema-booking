@@ -2,7 +2,6 @@ import Link from 'next/link'
 import React from 'react'
 import { PlusIcon } from '@heroicons/react/20/solid'
 import { useModalContext } from '../context/ModalContext'
-import { maskCardNumber } from '../lib/helper'
 import { Banner } from './Reusables/Banner'
 import { useAllUserCardDetails } from '../hooks/useAllUserCardDetails'
 import { useUser } from '../lib/hooks'
@@ -42,8 +41,9 @@ export const Cards = () => {
             className='border rounded-md pb-4 px-5 shadow-md grid gap-4 content-between w-80 h-64'
           >
             <div>
+              {/* The API returns cards masked; the plaintext number is never sent. */}
               <h3 className='font-semibold py-3 text-center border-b-2'>
-                {maskCardNumber(detail?.cardNumber)}
+                {detail?.maskedNumber ?? `**** **** **** ${detail?.lastFour ?? '____'}`}
               </h3>
               <p className='text-sm mt-4 font-semibold text-gray-200'>
                 {detail?.street}

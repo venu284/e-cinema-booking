@@ -49,15 +49,24 @@ const movieSchema = new mongoose.Schema(
     certificate: {
       type: String
     },
+    // Stored as Number: these values are multiplied by ticket counts to compute an order
+    // total. As Strings they coerced silently under `*` but would have concatenated under
+    // `+`, and a non-numeric value produced NaN prices with no error.
     ticketPrices: {
       adult: {
-        type: String
+        type: Number,
+        min: 0,
+        default: 0
       },
       child: {
-        type: String
+        type: Number,
+        min: 0,
+        default: 0
       },
       senior: {
-        type: String
+        type: Number,
+        min: 0,
+        default: 0
       }
     }
   },

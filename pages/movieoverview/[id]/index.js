@@ -7,6 +7,7 @@ import { ReviewForm } from '../../../src/components/Reusables/Forms/ReviewForm'
 import axios from 'axios'
 import { getLoginSession } from '../../../src/lib/auth'
 import { findUser } from '../../../src/lib/user'
+import { sanitizeUser } from '../../../src/lib/apiAuth'
 import { toast } from 'react-toastify'
 import { mutate } from 'swr'
 import { ReviewCard } from '../../../src/components/Reusables/ReviewCard'
@@ -31,8 +32,9 @@ function classNames (...classes) {
 }
 
 const MovieOverviewSlug = ({ movieId, user }) => {
-  const { movieDetails, loading } = useSingleMovieDetails(movieId)
-  console.log(movieDetails)
+  // The hook exposes `isLoading`; destructuring `loading` yielded undefined, so the
+  // loading branch below was unreachable.
+  const { movieDetails, isLoading: loading } = useSingleMovieDetails(movieId)
   const { reviews, isReviewLoading } = useReviewDetails(movieDetails?._id)
   const { setSelectedTime, setSelectedDate, setMovieDetails } =
     useMovieBookingContext()
@@ -83,8 +85,9 @@ const MovieOverviewSlug = ({ movieId, user }) => {
 
   const handleReviewCreate = async () => {
     try {
+      // The author is taken from the session server-side; sending a user id here had
+      // allowed reviews to be attributed to any account.
       const { data } = await axios.post(`/api/reviews`, {
-        user: user?._id,
         movie: movieDetails?._id,
         rating: rating,
         comment: review
@@ -99,7 +102,8 @@ const MovieOverviewSlug = ({ movieId, user }) => {
         toast.error(data?.message, { toastId: data?.message })
       }
     } catch (e) {
-      console.log(e)
+      console.error('Failed to create review:', e)
+      toast.error(e.response?.data?.message || 'Could not submit review')
     }
   }
 
@@ -305,7 +309,9 @@ export const getServerSideProps = async ({ req, res, query }) => {
   return {
     props: {
       movieId: query.id,
-      user: JSON.parse(JSON.stringify(user))
+      // Strips hash/salt: the raw document was being serialized into __NEXT_DATA__ and
+      // shipped to every visitor in the page source.
+      user: sanitizeUser(user)
     }
   }
 }

@@ -13,12 +13,10 @@ export const CardEditForm = () => {
   const user = useUser()
   const { setIsOpen, editId } = useModalContext()
   const { cardDetail } = useSingleCardDetail(editId)
-  console.log(cardDetail)
   const [loading, setLoading] = useState({ type: '', status: false })
 
   const [cardDetails, setCardDetails] = useState({
-    cardNumber: cardDetail?.cardNumber,
-    cardCVV: cardDetail?.cvv,
+    cardNumber: '',
     expiry: cardDetail?.expiry
   })
 
@@ -39,9 +37,8 @@ export const CardEditForm = () => {
   useEffect(() => {
     if (cardDetail) {
       setCardDetails({
-        cardNumber: cardDetail?.cardNumber,
-        cardCVV: cardDetail?.cvv,
-        expiry: cardDetail?.expiry
+        cardNumber: '',
+            expiry: cardDetail?.expiry
       })
       setAddress({
         street: cardDetail?.street,
@@ -68,10 +65,14 @@ export const CardEditForm = () => {
     setLoading({ type: 'edit', status: true })
 
     try {
+      // The API returns cards masked, so the stored number is not available to prefill.
+      // Send cardNumber only when the user typed a replacement; otherwise the server
+      // leaves the existing encrypted value untouched.
       const { data } = await axios.put(`/api/card/carddetails`, {
-        ...cardDetail,
-        cardNumber: cardDetails?.cardNumber,
-        cvv: Number(cardDetails?.cardCVV),
+        _id: cardDetail?._id,
+        ...(cardDetails?.cardNumber
+          ? { cardNumber: cardDetails.cardNumber }
+          : {}),
         expiry: cardDetails?.expiry,
         cardType: selectedCard?.name,
         street: address?.street,
@@ -89,7 +90,7 @@ export const CardEditForm = () => {
         toast.error(data?.message, { toastId: data?.message })
       }
     } catch (e) {
-      console.log(e)
+      console.error(e)
     }
   }
 
@@ -116,10 +117,11 @@ export const CardEditForm = () => {
               type='text'
               name='cardNumber'
               id='cardNumber'
-              value={cardDetails?.cardNumber}
+              value={cardDetails?.cardNumber ?? ''}
               onChange={e => {
                 setCardDetails({ ...cardDetails, cardNumber: e.target.value })
               }}
+              placeholder={cardDetail?.maskedNumber ?? 'Leave blank to keep current card'}
               autoComplete='off'
               className='mt-1 focus:ring-orange-500 focus:border-orange-500 block w-full shadow-sm sm:text-sm border-gray-300 rounded-md'
             />
@@ -138,25 +140,6 @@ export const CardEditForm = () => {
               value={cardDetails?.expiry}
               onChange={e => {
                 setCardDetails({ ...cardDetails, expiry: e.target.value })
-              }}
-              autoComplete='off'
-              className='mt-1 focus:ring-orange-500 focus:border-orange-500 block w-full shadow-sm sm:text-sm border-gray-300 rounded-md'
-            />
-          </div>
-          <div className='sm:col-span-1'>
-            <label
-              htmlFor='cvv'
-              className='block text-sm font-medium text-gray-900'
-            >
-              CVV
-            </label>
-            <input
-              type='text'
-              name='cvv'
-              id='cvv'
-              value={cardDetails?.cardCVV}
-              onChange={e => {
-                setCardDetails({ ...cardDetails, cardCVV: e.target.value })
               }}
               autoComplete='off'
               className='mt-1 focus:ring-orange-500 focus:border-orange-500 block w-full shadow-sm sm:text-sm border-gray-300 rounded-md'

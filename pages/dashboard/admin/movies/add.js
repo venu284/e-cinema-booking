@@ -226,7 +226,6 @@ const MovieAdd = () => {
       ticketPrices
     }
 
-    console.log(movieDetails)
 
     try {
       const response = await axios.post(

@@ -1,45 +1,60 @@
 import Card from '../../../models/PaymentCard'
 import connectDB from '../../../src/lib/connectDB'
-import { decrypt, encrypt } from '../../../src/lib/cryptoUtils'
+import { withAuth, canActOnUser } from '../../../src/lib/apiAuth'
+import {
+  serializeCard,
+  prepareCardForStorage,
+  MAX_CARDS_PER_USER
+} from '../../../src/lib/cards'
 
-export default async function handler (req, res) {
+/**
+ * Saved-card CRUD, scoped to the authenticated owner.
+ *
+ * Every handler resolves ownership from the session. The previous implementation accepted
+ * a card id or user id from the request and performed no ownership check, so any caller
+ * could read, modify or delete anyone's card — and responses included the decrypted
+ * number and CVV.
+ */
+const handler = async (req, res) => {
   switch (req.method) {
     case 'GET':
-      await searchCardDetail(req, res)
-      break
-    case 'PUT':
-      await updateCardDetail(req, res)
-      break
+      return searchCardDetail(req, res)
     case 'POST':
-      await createCardDetails(req, res)
-      break
+      return createCardDetails(req, res)
+    case 'PUT':
+      return updateCardDetail(req, res)
     case 'DELETE':
-      await deleteCardDetails(req, res)
-      break
+      return deleteCardDetails(req, res)
+    default:
+      res.setHeader('Allow', ['GET', 'POST', 'PUT', 'DELETE'])
+      return res.status(405).json({ message: 'Method not allowed' })
   }
+}
+
+/** Load a card only if the caller owns it (or is an administrator). */
+const findOwnedCard = async (req, cardId) => {
+  if (!cardId) return null
+  const card = await Card.findById(cardId)
+  if (!card) return null
+  if (!canActOnUser(req.user, card.user)) return null
+  return card
 }
 
 const searchCardDetail = async (req, res) => {
   try {
     await connectDB()
-    const { cardId } = req.query
 
-    const cardDetails = await Card.findById(cardId)
-
-    if (cardDetails) {
-      cardDetails.cardNumber = decrypt(cardDetails.cardNumber)
-      cardDetails.cvv = decrypt(cardDetails.cvv)
-
-      return res
-        .status(200)
-        .json({ message: 'Card details found', cardDetails })
-    } else {
-      return res
-        .status(404)
-        .json({ message: 'Card not found', cardDetails: undefined })
+    const card = await findOwnedCard(req, req.query.cardId)
+    if (!card) {
+      return res.status(404).json({ message: 'Card not found' })
     }
+
+    return res
+      .status(200)
+      .json({ message: 'Card details found', cardDetails: serializeCard(card) })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error fetching card:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
 
@@ -47,22 +62,45 @@ const createCardDetails = async (req, res) => {
   try {
     await connectDB()
 
-    const encryptedCardNumber = encrypt(req.body.cardNumber)
-    const encryptedCVV = encrypt(req.body.cvv)
+    const existingCount = await Card.countDocuments({ user: req.user._id })
+    if (existingCount >= MAX_CARDS_PER_USER) {
+      return res.status(400).json({
+        message: `You can save at most ${MAX_CARDS_PER_USER} cards`
+      })
+    }
 
-    const createCard = new Card({
-      ...req.body,
-      cardNumber: encryptedCardNumber,
-      cvv: encryptedCVV
+    const { error, value } = prepareCardForStorage(req.body ?? {})
+    if (error) {
+      return res.status(400).json({ message: error })
+    }
+
+    const { street, city, state, zipCode, cardType, expiry } = req.body ?? {}
+
+    const card = new Card({
+      user: req.user._id, // never trust a user id from the request body
+      cardNumber: value.cardNumber,
+      fingerprint: value.fingerprint,
+      lastFour: value.lastFour,
+      expiry,
+      cardType,
+      street,
+      city,
+      state,
+      zipCode
     })
 
-    await createCard.save()
-    res.json({
+    await card.save()
+
+    return res.status(200).json({
       message: 'Success! Payment Card Created',
-      card: createCard
+      card: serializeCard(card)
     })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'That card is already saved' })
+    }
+    console.error('Error creating card:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
 
@@ -70,35 +108,41 @@ const updateCardDetail = async (req, res) => {
   try {
     await connectDB()
 
-    const { _id, cardNumber, cvv, ...otherDetails } = req.body
-
-    const updatedData = {
-      ...otherDetails
+    const card = await findOwnedCard(req, req.body?._id)
+    if (!card) {
+      return res.status(404).json({ message: 'Card not found' })
     }
+
+    const { cardNumber, expiry, street, city, state, zipCode, cardType } =
+      req.body ?? {}
 
     if (cardNumber) {
-      updatedData.cardNumber = encrypt(cardNumber)
-    }
-    if (cvv) {
-      updatedData.cvv = encrypt(cvv)
+      const { error, value } = prepareCardForStorage({
+        cardNumber,
+        expiry: expiry ?? card.expiry
+      })
+      if (error) return res.status(400).json({ message: error })
+
+      card.cardNumber = value.cardNumber
+      card.fingerprint = value.fingerprint
+      card.lastFour = value.lastFour
     }
 
-    const card = await Card.findByIdAndUpdate(_id, updatedData, {
-      new: true
-    })
+    if (expiry !== undefined) card.expiry = expiry
+    if (street !== undefined) card.street = street
+    if (city !== undefined) card.city = city
+    if (state !== undefined) card.state = state
+    if (zipCode !== undefined) card.zipCode = zipCode
+    if (cardType !== undefined) card.cardType = cardType
 
-    if (card) {
-      card.cardNumber = decrypt(card.cardNumber)
-      card.cvv = decrypt(card.cvv)
+    await card.save()
 
-      return res.status(200).json({ message: 'Card Updated', card })
-    } else {
-      return res
-        .status(404)
-        .json({ message: 'Card not found. Please try again!' })
-    }
+    return res
+      .status(200)
+      .json({ message: 'Card Updated', card: serializeCard(card) })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error updating card:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
 
@@ -106,17 +150,17 @@ const deleteCardDetails = async (req, res) => {
   try {
     await connectDB()
 
-    const { cardId } = req.query
-    console.log(cardId)
-
-    const cardDetails = await Card.findOneAndDelete({ _id: cardId })
-
-    if (cardDetails) {
-      return res.status(200).json({ message: 'Card Deleted' })
-    } else {
-      return res.status(200).json({ message: 'Card not available' })
+    const card = await findOwnedCard(req, req.query.cardId)
+    if (!card) {
+      return res.status(404).json({ message: 'Card not available' })
     }
+
+    await Card.deleteOne({ _id: card._id })
+    return res.status(200).json({ message: 'Card Deleted' })
   } catch (error) {
-    return res.status(500).json({ message: error.message })
+    console.error('Error deleting card:', error.message)
+    return res.status(500).json({ message: 'Internal server error' })
   }
 }
+
+export default withAuth(handler)

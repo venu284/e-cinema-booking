@@ -1,6 +1,7 @@
 import MovieTiming from '../../../models/MovieTiming'
 import seatLayout from '../../../src/lib/config/seatLayout'
 import connectDB from '../../../src/lib/connectDB'
+import { withAuth } from '../../../src/lib/apiAuth'
 
 const handler = async (req, res) => {
   if (req.method === 'GET') {
@@ -41,4 +42,4 @@ const handler = async (req, res) => {
   }
 }
 
-export default handler
+export default withAuth(handler)

@@ -35,7 +35,7 @@ export const ShowroomAddForm = () => {
         toast.error(data?.message, { toastId: data?.message })
       }
     } catch (e) {
-      console.log(e)
+      console.error(e)
     }
   }
 

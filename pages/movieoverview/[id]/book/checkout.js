@@ -8,13 +8,21 @@ import { useAllUserCardDetails } from '../../../../src/hooks/useAllUserCardDetai
 import { getLoginSession } from '../../../../src/lib/auth'
 import { findUser } from '../../../../src/lib/user'
 import { useSingleMovieDetails } from '../../../../src/hooks/useSingleMovieDetails'
+import { toast } from 'react-toastify'
+import Loader from '../../../../src/components/Reusables/Loader'
 
 const Checkout = () => {
   const router = useRouter()
-  const {
-    loading: movieLoading,
-    movieDetails: { ticketPrices }
-  } = useSingleMovieDetails(router?.query?.id)
+  // See Summary.js: `movieDetails` is undefined until SWR resolves, and the hook exposes
+  // `isLoading`, not `loading`.
+  const { isLoading: movieLoading, movieDetails: movieRecord } =
+    useSingleMovieDetails(router?.query?.id)
+
+  const ticketPrices = movieRecord?.ticketPrices ?? {
+    adult: 0,
+    child: 0,
+    senior: 0
+  }
   const { setIsOpen, setForm } = useModalContext()
   const user = useUser()
   const { cards: paymentCards } = useAllUserCardDetails(user?._id)
@@ -64,14 +72,16 @@ const Checkout = () => {
 
   const handlePayClick = async () => {
     if (!selectedCardId) {
-      alert('Please select a payment card.')
+      toast.error('Please select a payment card.')
       return
     }
 
     setLoading(true)
 
     try {
-      const response = await axios.post(`/api/bookings?userId=${user?._id}`, {
+      // Identity comes from the session cookie and prices are recomputed server-side, so
+      // no userId or monetary amount is sent from the client.
+      const response = await axios.post('/api/bookings', {
         seatNumbers: selectedSeats,
         movieId: movieDetails._id,
         date: selectedDate,
@@ -81,16 +91,12 @@ const Checkout = () => {
           child: childTickets,
           senior: seniorTickets
         },
-        card: selectedCardId,
         promotionCode,
-        discountAmount,
-        totalPriceBeforeDiscount: totalPriceBeforeDiscount.toFixed(2),
-        totalPrice: totalPrice?.toFixed(2),
         paymentCardId: selectedCardId
       })
 
       if (response.status === 200) {
-        alert('Payment successful!')
+        toast.success('Payment successful!')
 
         // Reset the booking context
         setSelectedSeats([])
@@ -110,12 +116,11 @@ const Checkout = () => {
           `/confirmation?bookingId=${response?.data?.seatBooking?._id}`
         )
       } else {
-        alert('Payment failed.')
+        toast.error('Payment failed.')
       }
     } catch (error) {
-      console.error('Error processing payment:', error)
       const errorMessage = error.response?.data?.message || 'Payment failed.'
-      alert(errorMessage)
+      toast.error(errorMessage)
     } finally {
       setLoading(false)
     }
@@ -234,8 +239,7 @@ const Checkout = () => {
                         className='mr-2'
                       />
                       <span>
-                        {card.cardType} ending with ****
-                        {card.cardNumber.slice(-4)}
+                        {card.cardType} ending with ****{card.lastFour}
                       </span>
                     </label>
                   </div>
